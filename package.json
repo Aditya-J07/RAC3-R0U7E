@@ -1,0 +1,21 @@
+{
+  "name": "rac3-route",
+  "version": "1.0.0",
+  "description": "RAC3 R0U7E — 3D WebGL & Rapier3D Arcade/Simcade Racing Game with AI Bots, Ghost Runs & Online Multiplayer.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js",
+    "check": "node -e \"const cp=require('child_process'),fs=require('fs'),p=require('path');const files=['server.js',...fs.readdirSync('public/js/world').filter(f=>f.endsWith('.js')).map(f=>p.join('public/js/world',f))];for(const f of files)cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('Checked',files.length,'files OK');\"",
+    "build": "npm run check"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5",
+    "three": "^0.187.0"
+  }
+}

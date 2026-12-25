@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0b0c10">
+<title>RAC3 R0U7E</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,400;12..96,600;12..96,800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/css/style.css">
+<script type="importmap">
+{
+  "imports": {
+    "three": "/vendor/three/three.module.js",
+    "three/addons/": "/vendor/three-jsm/"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="rac3Shell" class="rac3-shell"></div>
+
+<section id="mvApp" class="mv-app hidden">
+  <div id="mvCanvasWrap" class="mv-canvas-wrap"></div>
+  <div id="mvHud" class="mv-hud"></div>
+  <div id="mvFinishModal" class="rac3-modal hidden" role="dialog" aria-modal="true" aria-labelledby="mvFinTitle">
+    <div class="rac3-modal-card rac3-finish-card">
+      <div class="rac3-modal-head">
+        <div>
+          <span class="rac3-eyebrow" id="mvFinEyebrow">RACE RESULTS</span>
+          <h2 id="mvFinTitle">RACE COMPLETE</h2>
+        </div>
+      </div>
+      <p id="mvFinDesc" class="rac3-finish-desc"></p>
+      <div class="rac3-modal-foot">
+        <button type="button" class="rac3-btn gold rac3-finish-btn" id="mvFinReturnBtn">CONTINUE TO HOME</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<div id="mvToast" class="toast hidden" role="status" aria-live="polite"></div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script type="module" src="/js/world/standalone-app.js"></script>
+</body>
+</html>
