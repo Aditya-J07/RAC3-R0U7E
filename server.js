@@ -99,6 +99,159 @@ app.use('/vendor/rapier', express.static(path.join(__dirname, 'node_modules', '@
 app.use(express.static(path.join(__dirname, 'public'), staticOpts));
 
 const zones = new Map();
+let SERVER_COURSES = null;
+const coursesReady = (async () => {
+  try {
+    const [{ RACE_ROUTES }, { BASIC_TRACK_ROUTES, selectSeededBarcelonaCandidates }] = await Promise.all([
+      import('./public/js/world/race-routes.js'),
+      import('./public/js/world/track-routes-basic.js')
+    ]);
+    const buildOrderedCheckpoints = (cps) => [...cps.slice(1), cps[0]].map((c) => ({
+      x: c.x, z: c.z, radius: Math.max(24, ((c.gateW || 24) * 0.5) + 6)
+    }));
+    const la = BASIC_TRACK_ROUTES.la;
+    const laCheckpoints = la.gateIndices
+      .filter((i) => i < la.raw.length)
+      .map((i) => ({ x: la.raw[i].x, z: la.raw[i].z, radius: 28 }))
+      .concat([{ x: la.raw[0].x, z: la.raw[0].z, radius: 32 }]);
+    SERVER_COURSES = {
+      paris: { mode: 'route', checkpoints: buildOrderedCheckpoints(RACE_ROUTES.paris.checkpoints), spawn: RACE_ROUTES.paris.checkpoints[0] },
+      tokyo: { mode: 'route', checkpoints: buildOrderedCheckpoints(RACE_ROUTES.tokyo.checkpoints), spawn: RACE_ROUTES.tokyo.checkpoints[0] },
+      la: { mode: 'route', checkpoints: laCheckpoints, spawn: la.raw[0] },
+      alps: { mode: 'loop', route: BASIC_TRACK_ROUTES.alps.raw, spawn: BASIC_TRACK_ROUTES.alps.raw[0] },
+      tahiti: { mode: 'loop', route: BASIC_TRACK_ROUTES.tahiti.raw, spawn: BASIC_TRACK_ROUTES.tahiti.raw[0] },
+      barcelona: {
+        mode: 'random10',
+        spawn: RACE_ROUTES.barcelona.start,
+        buildForSeed: (seed) => selectSeededBarcelonaCandidates(RACE_ROUTES.barcelona.candidates, seed)
+          .map((c) => ({ x: c.x, z: c.z, radius: Math.max(24, ((c.gateW || 24) * 0.5) + 6) }))
+      }
+    };
+  } catch (err) {
+    console.error('Failed to load server course verification data:', err);
+  }
+})();
+
+function distPointToSeg2D(px, pz, ax, az, bx, bz) {
+  const vx = bx - ax, vz = bz - az;
+  const wx = px - ax, wz = pz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq <= 0.0001) return Math.hypot(px - ax, pz - az);
+  const t = Math.max(0, Math.min(1, (wx * vx + wz * vz) / lenSq));
+  return Math.hypot(px - (ax + t * vx), pz - (az + t * vz));
+}
+
+function getZoneCourse(z) {
+  if (!SERVER_COURSES || !z || !z.meta) return null;
+  const tr = z.meta.track;
+  const base = SERVER_COURSES[tr];
+  if (!base) return null;
+  if (tr === 'barcelona') {
+    if (!z._barcCourse || z._barcCourseSeed !== z.meta.barcSeed) {
+      z._barcCourseSeed = z.meta.barcSeed;
+      z._barcCourse = {
+        mode: 'random10',
+        spawn: base.spawn,
+        checkpoints: base.buildForSeed(z.meta.barcSeed)
+      };
+    }
+    return z._barcCourse;
+  }
+  return base;
+}
+
+function resetPlayerCourseProgress(pl) {
+  pl.ready = false;
+  pl.finished = false;
+  pl.finishTime = null;
+  pl.lap = 1;
+  pl.cpIndex = 0;
+  pl.loopVisited = new Set([0]);
+  pl._lastPos = null;
+  pl._lastPosAt = 0;
+  pl._courseDone = false;
+}
+
+function updatePlayerCourseProgress(z, pl, x, zPos, now) {
+  if (!Number.isFinite(x) || !Number.isFinite(zPos)) return false;
+  const course = getZoneCourse(z);
+  if (!course) return false;
+
+  const prev = pl._lastPos;
+  const prevAt = pl._lastPosAt || z.meta.raceStartAt || now;
+  const sp = course.spawn || { x, z: zPos };
+  const distToSpawn = Math.hypot(x - sp.x, zPos - sp.z);
+  if (!prev) {
+    // Allow first position anchor near the starting grid without skipping forward across gates
+    if (distToSpawn > 85) return false;
+    pl._lastPos = { x, z: zPos };
+    pl._lastPosAt = now;
+    return false;
+  }
+
+  const dtSec = Math.max(0.04, (now - prevAt) / 1000);
+  const stepDist = Math.hypot(x - prev.x, zPos - prev.z);
+  const maxStep = Math.max(48, dtSec * 160);
+  if (stepDist > maxStep) {
+    // Only re-anchor without progress if player explicitly reset back to starting grid
+    if (distToSpawn <= 28) {
+      pl._lastPos = { x, z: zPos };
+      pl._lastPosAt = now;
+    }
+    return false;
+  }
+
+  pl._lastPos = { x, z: zPos };
+  pl._lastPosAt = now;
+  const reqLaps = course.mode === 'random10' ? 1 : (z.meta.laps || 1);
+  let lapChanged = false;
+
+  if (course.mode === 'loop' && Array.isArray(course.route) && course.route.length > 3) {
+    let nearI = 0, bestD2 = Infinity;
+    for (let i = 0; i < course.route.length; i++) {
+      const rp = course.route[i];
+      const dx = x - rp.x, dz = zPos - rp.z;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestD2) { bestD2 = d2; nearI = i; }
+    }
+    if (bestD2 <= 95 * 95) {
+      const quarter = Math.min(3, Math.floor((nearI / course.route.length) * 4));
+      if (!pl.loopVisited) pl.loopVisited = new Set([0]);
+      pl.loopVisited.add(quarter);
+    }
+    if (pl.loopVisited && pl.loopVisited.size >= 3 && distPointToSeg2D(sp.x, sp.z, prev.x, prev.z, x, zPos) <= 44) {
+      pl.loopVisited.clear();
+      pl.loopVisited.add(0);
+      pl.lap = Math.min(reqLaps + 1, (pl.lap || 1) + 1);
+      lapChanged = true;
+      if (pl.lap > reqLaps) pl._courseDone = true;
+    }
+  } else if (Array.isArray(course.checkpoints) && course.checkpoints.length) {
+    // Advance sequentially; permit up to 2 closely spaced gates on one fast segment if needed
+    for (let pass = 0; pass < 2; pass++) {
+      const gate = course.checkpoints[pl.cpIndex || 0];
+      if (!gate) break;
+      const dGate = distPointToSeg2D(gate.x, gate.z, prev.x, prev.z, x, zPos);
+      if (dGate > (gate.radius || 28)) break;
+      pl.cpIndex = (pl.cpIndex || 0) + 1;
+      if (course.mode === 'random10') {
+        if (pl.cpIndex >= course.checkpoints.length) {
+          pl._courseDone = true;
+          break;
+        }
+      } else if (pl.cpIndex >= course.checkpoints.length) {
+        pl.cpIndex = 0;
+        pl.lap = Math.min(reqLaps + 1, (pl.lap || 1) + 1);
+        lapChanged = true;
+        if (pl.lap > reqLaps) {
+          pl._courseDone = true;
+          break;
+        }
+      }
+    }
+  }
+  return lapChanged;
+}
 const VALID_CARS = new Set([
   'jesko', 'veyron', 'aventador', 'ferrari', 'amg2020', 'r8',
   'bmwm4', 'bmw', 'supra', 'skyline', 'challenger', 'nano', 'cybertruck'
@@ -304,9 +457,9 @@ io.on('connection', (socket) => {
 
   socket.on('mv:zone-start', () => {
     const z = zones.get(socket.data.mvZone);
-    if (!z || z.hostSid !== socket.id) return;
+    if (!z || z.hostSid !== socket.id || z.phase !== 'lobby') return;
     z.phase = 'lobby_ready';
-    z.players.forEach((pl) => { pl.ready = false; pl.finished = false; pl.finishTime = null; pl.lap = 1; });
+    z.players.forEach((pl) => resetPlayerCourseProgress(pl));
     z.meta.barcSeed = Math.floor(Math.random() * 2147483645) + 1;
     io.to('mvz:' + z.code).emit('mv:zone-start', zoneSummary(z));
   });
@@ -314,7 +467,7 @@ io.on('connection', (socket) => {
   socket.on('mv:zone-ready', (p) => {
     if (hitLimit(`zrdy:${socket.id}`, 12, 5000)) return;
     const z = zones.get(socket.data.mvZone);
-    if (!z || (z.phase !== 'lobby_ready' && z.phase !== 'lobby')) return;
+    if (!z || z.phase !== 'lobby_ready') return;
     const pl = z.players.find((x) => x.sid === socket.id);
     if (!pl) return;
     pl.ready = p && typeof p.ready === 'boolean' ? p.ready : !pl.ready;
@@ -325,6 +478,16 @@ io.on('connection', (socket) => {
       z.meta.countdownMs = 3400;
       z.meta.raceStartAt = Date.now() + 3400;
       z.meta.barcSeed = Math.floor(Math.random() * 2147483645) + 1;
+      z.players.forEach((x) => {
+        x.finished = false;
+        x.finishTime = null;
+        x.lap = 1;
+        x.cpIndex = 0;
+        x.loopVisited = new Set([0]);
+        x._lastPos = null;
+        x._lastPosAt = z.meta.raceStartAt;
+        x._courseDone = false;
+      });
       io.to('mvz:' + z.code).emit('mv:zone-race-start', zoneSummary(z));
       if (z._countdownTimer) clearTimeout(z._countdownTimer);
       z._countdownTimer = setTimeout(() => {
@@ -339,12 +502,23 @@ io.on('connection', (socket) => {
 
   socket.on('mv:state', (st) => {
     const now = Date.now();
-    if (now - lastStateAt < 35) return;
-    lastStateAt = now;
     const code = socket.data.mvZone;
     if (!code || !st || typeof st !== 'object') return;
     const z = zones.get(code);
-    if (z) z.lastActivity = Date.now();
+    if (!z) return;
+    z.lastActivity = now;
+
+    if (z.phase === 'playing') {
+      const pl = z.players.find((x) => x.sid === socket.id);
+      if (pl && !pl.finished) {
+        const lapChanged = updatePlayerCourseProgress(z, pl, Number(st.x), Number(st.z), now);
+        if (lapChanged) io.to('mvz:' + z.code).emit('mv:zone-update', zoneSummary(z));
+      }
+    }
+
+    if (now - lastStateAt < 35) return;
+    lastStateAt = now;
+    const plCur = z.players.find((x) => x.sid === socket.id);
     socket.to('mvz:' + code).emit('mv:peer-state', {
       sid: socket.id,
       x: round3(st.x),
@@ -357,9 +531,9 @@ io.on('connection', (socket) => {
       yaw: round3(st.yaw),
       steer: round3(st.steer),
       speed: round3(st.speed),
-      lap: Number(st.lap) || 1,
+      lap: (plCur && plCur.lap) || 1,
       driftScore: Math.round(Number(st.driftScore) || 0),
-      finished: Boolean(st.finished)
+      finished: Boolean(plCur && plCur.finished)
     });
   });
 
@@ -392,8 +566,7 @@ io.on('connection', (socket) => {
       if (pl.finished) return;
       const elapsedMs = now - (z.meta.raceStartAt || 0);
       if (elapsedMs < 5000) return;
-      const reqLaps = z.meta.track === 'barcelona' ? 1 : (z.meta.laps || 1);
-      if (pl.lap < reqLaps) return;
+      if (!pl._courseDone) return;
       pl.finished = true;
       pl.finishTime = Math.round(((now - (z.meta.raceStartAt || now)) / 1000) * 100) / 100;
       if (Number.isFinite(Number(ev.driftScore))) pl.driftScore = Math.max(0, Math.round(Number(ev.driftScore)));
@@ -401,13 +574,6 @@ io.on('connection', (socket) => {
       if (z.players.every((x) => x.finished)) {
         z.phase = 'finished';
       }
-      z.lastActivity = now;
-      io.to('mvz:' + z.code).emit('mv:zone-update', zoneSummary(z));
-    } else if (ev && ev.type === 'lap') {
-      if (now - (pl._lastLapAt || 0) < 3000) return;
-      pl._lastLapAt = now;
-      const maxLaps = (z.meta.laps || 3) + 1;
-      pl.lap = Math.min(maxLaps, Math.max(pl.lap + 1, Number(ev.lap) || pl.lap + 1));
       z.lastActivity = now;
       io.to('mvz:' + z.code).emit('mv:zone-update', zoneSummary(z));
     }
@@ -429,7 +595,9 @@ app.get('/health', (req, res) => {
 app.use(['/assets', '/vendor', '/js', '/css'], (req, res) => res.status(404).end());
 app.get('*', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.html')));
 
-server.listen(PORT, () => console.log(`RAC3 R0U7E standalone server running on port ${PORT}`));
+coursesReady.then(() => {
+  server.listen(PORT, () => console.log(`RAC3 R0U7E standalone server running on port ${PORT}`));
+});
 
 function shutdown() {
   io.close(() => {

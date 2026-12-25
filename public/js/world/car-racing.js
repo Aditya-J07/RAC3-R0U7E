@@ -564,7 +564,7 @@ export function mountCarRacing(container, hudEl, ctx) {
 
   function buildSeededBarcCheckpoints(world, seedOverride = null) {
     const barc = world && world.barcelonaData;
-    const zoneSeed = ctx.zone && ctx.zone.meta && Number(ctx.zone.meta.seed);
+    const zoneSeed = ctx.zone && ctx.zone.meta && (Number(ctx.zone.meta.barcSeed) || Number(ctx.zone.meta.seed));
     const seed = (seedOverride !== null && Number.isFinite(Number(seedOverride)))
       ? (Number(seedOverride) >>> 0 || 1)
       : (Number.isFinite(zoneSeed) && zoneSeed > 0 ? (zoneSeed >>> 0) : soloBarcSeed);
@@ -2128,6 +2128,21 @@ export function mountCarRacing(container, hudEl, ctx) {
       readyBtnEl.classList.toggle('is-ready', myReady);
       readyBtnEl.textContent = myReady ? 'READY ✓' : 'READY';
     }
+    const cdEl = hudEl.querySelector('#crCountdown');
+    if (cdEl && !mpCountdownActive && !glbLoading) {
+      if (z.phase === 'lobby_ready') {
+        const readyCnt = pls.filter((pl) => pl.ready).length;
+        cdEl.classList.remove('hidden');
+        cdEl.style.fontSize = '1.35rem';
+        cdEl.style.top = '18%';
+        cdEl.textContent = myReady
+          ? `WAITING FOR PLAYERS READY (${readyCnt}/${pls.length})`
+          : `CLICK READY TO START (${readyCnt}/${pls.length})`;
+      } else if (z.phase === 'playing') {
+        cdEl.style.fontSize = '';
+        cdEl.style.top = '';
+      }
+    }
   }
 
   function getSpectatablePeers(onlyActive = false) {
@@ -2679,8 +2694,15 @@ export function mountCarRacing(container, hudEl, ctx) {
     const fadeEl = hudEl.querySelector('#crFadeOverlay');
     const cdEl = hudEl.querySelector('#crCountdown');
     if (cdEl) {
+      cdEl.style.fontSize = '';
+      cdEl.style.top = '';
       cdEl.classList.remove('hidden');
       cdEl.textContent = 'RACE STARTING!';
+    }
+    if (glbWorld && glbWorld.def && glbWorld.def.mode === 'random10' && z.meta && z.meta.barcSeed) {
+      activeCheckpoints = buildSeededBarcCheckpoints(glbWorld, z.meta.barcSeed);
+      cpIndex = 0;
+      updateGlbCheckpointVisuals();
     }
     const startAt = (z.meta && z.meta.raceStartAt) ? z.meta.raceStartAt : (Date.now() + 3400);
     const totalMs = (z.meta && Number.isFinite(z.meta.countdownMs))
@@ -3050,7 +3072,7 @@ export function mountCarRacing(container, hudEl, ctx) {
         }
       }
 
-      const racingStarted = !mpCountdownActive && gridCountdown <= 0.2;
+      const racingStarted = isServerRoom ? (!mpCountdownActive && zonePhase === 'playing') : (gridCountdown <= 0.2);
       if (racingStarted && !finished) raceTime += frameTime;
       boostCd = Math.max(0, boostCd - frameTime);
       impactCd = Math.max(0, impactCd - frameTime);
@@ -3351,9 +3373,18 @@ export function mountCarRacing(container, hudEl, ctx) {
               ? ' Koenigsegg Jesko Carbon UNLOCKED in Garage!'
               : (!prog.allUnlocked ? ` (Try Hard wins: ${prog.count}/${prog.total} — beat all 6 maps to unlock Jesko!)` : '');
           }
-          if (isMulti && peers.size > 0) {
+          if (isServerRoom) {
+            if (myCar && rapierVeh) {
+              ctx.socket.emit('mv:state', {
+                x: myCar.position.x,
+                y: myCar.position.y - rapierVeh.state.restRideHeight,
+                z: myCar.position.z,
+                qx: myCar.quaternion.x, qy: myCar.quaternion.y, qz: myCar.quaternion.z, qw: myCar.quaternion.w,
+                yaw, steer: 0, speed: rapierVeh.state.speedMs || 0, lap, driftScore, finished: true
+              });
+            }
             ctx.socket.emit('mv:zone-event', { type: 'finish', time: raceTime, driftScore });
-            if (enterSpectatorMode()) return;
+            if (isMulti && peers.size > 0 && enterSpectatorMode()) return;
           }
           ctx.onGameFinish({ gameId: 'carracing', won: true, reason: baseReason + extra });
         };
