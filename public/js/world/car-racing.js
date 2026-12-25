@@ -1463,7 +1463,7 @@ export function mountCarRacing(container, hudEl, ctx) {
         </div>
         <div class="cr-pause-menu" id="crPauseMenuList">
           <button type="button" class="rac3-btn gold" id="crPauseResume">RESUME</button>
-          <button type="button" class="rac3-btn" id="crPauseRestart">RESTART RACE</button>
+          ${isServerRoom ? '' : '<button type="button" class="rac3-btn" id="crPauseRestart">RESTART RACE</button>'}
           <button type="button" class="rac3-btn" id="crPauseChangeCar">CHANGE CAR</button>
           <button type="button" class="rac3-btn" id="crPauseSettings">SETTINGS</button>
           <button type="button" class="rac3-btn" id="crPauseHelp">HELP / CONTROLS</button>
@@ -1672,6 +1672,7 @@ export function mountCarRacing(container, hudEl, ctx) {
   }
 
   function restartRace() {
+    if (isServerRoom) return;
     setPaused(false);
     finished = false;
     lap = 1;
@@ -1685,16 +1686,24 @@ export function mountCarRacing(container, hudEl, ctx) {
     exhaustBurstTimer = 0;
     prevRaceGear = 1;
     prevRaceRpm = 0;
+    impactCd = 0;
+    brakeSquealCd = 0;
+    neutralHintCd = 0;
+    wasNitroHeld = false;
+    manualShiftQueue = 0;
+    physicsAccumulator = 0;
+    rearViewCam = false;
     loopVisited = new Set([0]);
-    if (glbWorld && glbWorld.def && glbWorld.def.mode === 'random10') {
+    if (glbWorld && glbWorld.def && glbWorld.def.mode === 'random10' && !aiBot && !ghostCar) {
       soloBarcSeed = Math.floor(Math.random() * 2147483645) + 1;
       activeCheckpoints = buildSeededBarcCheckpoints(glbWorld);
-    } else if (glbWorld && glbWorld.checkpoints) {
+    } else if (glbWorld && glbWorld.checkpoints && glbWorld.def?.mode !== 'random10') {
       activeCheckpoints = glbWorld.checkpoints.slice();
     }
-    gridCountdown = isMulti ? 3.2 : (aiBot ? 2.0 : 1.8);
-    lastCountdownInt = 0;
+    gridCountdown = aiBot ? 2.0 : 1.8;
+    lastCountdownInt = 4;
     resetToRoad();
+    captureHistorySnapshot();
     if (aiBot && botSpawnPose) {
       aiBot.reset(botSpawnPose);
       aiBot.syncVisual(1, 0.016);
@@ -1706,7 +1715,16 @@ export function mountCarRacing(container, hudEl, ctx) {
       sampleGhostPose(ghostCfg.frames, 0, _gPos, _gQuat, _gQuatA, _gQuatB);
       ghostCar.position.copy(_gPos);
       ghostCar.quaternion.copy(_gQuat);
+      updateVehicleWheels(ghostCar.userData, 0, 0);
     }
+    const timeEl = hudEl.querySelector('#crTime');
+    if (timeEl) timeEl.textContent = '0.0';
+    const driftEl = hudEl.querySelector('#crDrift');
+    if (driftEl) driftEl.textContent = '0';
+    const lapEl = hudEl.querySelector('#crLap');
+    if (lapEl) lapEl.textContent = '1';
+    const nitroEl = hudEl.querySelector('#crNitro');
+    if (nitroEl) nitroEl.textContent = '100';
     updateGlbCheckpointVisuals();
     showRaceToast('Race Restarted!');
   }
@@ -1890,7 +1908,9 @@ export function mountCarRacing(container, hudEl, ctx) {
   }
   hudEl.querySelector('#crPauseBtn')?.addEventListener('click', () => { showPauseMain(); setPaused(!paused); });
   hudEl.querySelector('#crPauseResume')?.addEventListener('click', () => { showPauseMain(); setPaused(false); });
-  hudEl.querySelector('#crPauseRestart')?.addEventListener('click', () => restartRace());
+  if (!isServerRoom) {
+    hudEl.querySelector('#crPauseRestart')?.addEventListener('click', () => restartRace());
+  }
   hudEl.querySelector('#crPauseChangeCar')?.addEventListener('click', openInRaceGarage);
   hudEl.querySelector('#crPauseSettings')?.addEventListener('click', () => {
     hudEl.querySelector('#crPauseModal')?.classList.add('hidden');
