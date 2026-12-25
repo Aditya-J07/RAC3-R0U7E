@@ -12,7 +12,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
   maxHttpBufferSize: 32e3,
   pingInterval: 25000,
-  pingTimeout: 20000,
+  pingTimeout: 60000,
   perMessageDeflate: false,
   transports: ['websocket', 'polling']
 });
@@ -44,7 +44,7 @@ app.use((req, res, next) => {
 
 // Lightweight zero-dependency anti-bot & flood protection
 const MAX_ROOMS = 50;
-const MAX_SOCKETS_PER_IP = 6;
+const MAX_SOCKETS_PER_IP = 10;
 const rateBuckets = new Map();
 const ipSocketCounts = new Map();
 
@@ -322,6 +322,7 @@ io.on('connection', (socket) => {
     if (z.phase === 'lobby_ready' && z.players.length >= 1 && z.players.every((x) => x.ready)) {
       z.phase = 'countdown';
       z.lastActivity = Date.now();
+      z.meta.countdownMs = 3400;
       z.meta.raceStartAt = Date.now() + 3400;
       z.meta.barcSeed = Math.floor(Math.random() * 2147483645) + 1;
       io.to('mvz:' + z.code).emit('mv:zone-race-start', zoneSummary(z));
@@ -374,6 +375,7 @@ io.on('connection', (socket) => {
   socket.on('mv:rtc-offer', (p) => relayRtc('mv:rtc-offer', p));
   socket.on('mv:rtc-answer', (p) => relayRtc('mv:rtc-answer', p));
   socket.on('mv:rtc-ice', (p) => relayRtc('mv:rtc-ice', p));
+  socket.on('mv:rtc-ready', (p) => relayRtc('mv:rtc-ready', p));
   socket.on('mv:rtc-mic', (p) => {
     const code = socket.data.mvZone;
     if (!code) return;

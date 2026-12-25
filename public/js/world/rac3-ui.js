@@ -801,9 +801,19 @@ export function createRac3Shell({
     root.querySelector('#rac3SrvWaitMsg').classList.toggle('hidden', isHost || !z);
   }
 
+  let pendingCreateCode = '';
+  let pendingJoinCode = '';
+
   function createServerCode(code) {
     const clean = String(code || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
     if (!clean) return toast('Enter a valid room code.', true);
+    if (!socket.connected) {
+      pendingCreateCode = clean;
+      pendingJoinCode = '';
+      root.querySelector('#rac3ConnState').textContent = 'Waking up server (creating room soon)…';
+      return;
+    }
+    pendingCreateCode = '';
     const prof = getProfile();
     root.querySelector('#rac3ConnState').textContent = 'Creating room…';
     socket.emit('mv:zone-create', {
@@ -829,6 +839,13 @@ export function createRac3Shell({
   function joinServerCode(code) {
     const clean = String(code || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32);
     if (!clean) return toast('Enter a valid room code.', true);
+    if (!socket.connected) {
+      pendingJoinCode = clean;
+      pendingCreateCode = '';
+      root.querySelector('#rac3ConnState').textContent = 'Waking up server (joining room soon)…';
+      return;
+    }
+    pendingJoinCode = '';
     const prof = getProfile();
     root.querySelector('#rac3ConnState').textContent = 'Joining room…';
     socket.emit('mv:zone-join', {
@@ -902,6 +919,8 @@ export function createRac3Shell({
     socket.emit('mv:zone-start');
   };
   const closeMulti = () => {
+    pendingCreateCode = '';
+    pendingJoinCode = '';
     socket.emit('mv:zone-leave');
     activeServer = null;
     multiModal.classList.add('hidden');
@@ -933,7 +952,17 @@ export function createRac3Shell({
     }
   }
   socket.on('connect', () => {
-    if (!multiModal.classList.contains('hidden')) renderServerRoom();
+    if (!multiModal.classList.contains('hidden')) {
+      if (pendingCreateCode) {
+        createServerCode(pendingCreateCode);
+      } else if (pendingJoinCode) {
+        joinServerCode(pendingJoinCode);
+      } else if (activeServer && activeServer.code && !activeServer.players?.some((p) => p.sid === socket.id)) {
+        joinServerCode(activeServer.code);
+      } else {
+        renderServerRoom();
+      }
+    }
   });
   socket.on('connect_error', () => {
     const cs = root.querySelector('#rac3ConnState');
