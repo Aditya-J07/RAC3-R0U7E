@@ -322,6 +322,36 @@ export function buildTrackPhysicsWorld(RAPIER, trackData, trackId) {
     staticBody,
     surfaceColliders,
     wallColliders,
+    createPeerCollider(carId, x, y, z, q) {
+      try {
+        const spec = VEHICLE_CONFIGS[carId] || VEHICLE_CONFIGS.bmw;
+        const gc = spec.glb || VEHICLE_CONFIGS.bmw.glb;
+        const [hx, hy, hz] = gc.halfExtents || [0.95, 0.32, 2.2];
+        const settledLen = (gc.restLength || 0.34) - 0.045;
+        const offsetY = -((gc.hardPointY || -0.02) - settledLen - (gc.radiusF || 0.34)) + (gc.chassisColliderYOffset || 0);
+        const body = world.createRigidBody(
+          RAPIER.RigidBodyDesc.kinematicPositionBased()
+            .setTranslation(x, y + offsetY, z)
+            .setRotation(q ? { x: q.x, y: q.y, z: q.z, w: q.w } : { x: 0, y: 0, z: 0, w: 1 })
+        );
+        const col = world.createCollider(
+          RAPIER.ColliderDesc.cuboid(hx, hy, hz)
+            .setCollisionGroups(makeInteractionGroups(COLLISION_CAT.OTHER, COLLISION_CAT.CHASSIS))
+            .setSolverGroups(makeInteractionGroups(COLLISION_CAT.OTHER, COLLISION_CAT.CHASSIS))
+            .setFriction(0.15)
+            .setRestitution(0.18),
+          body
+        );
+        col.userData = { category: 'OTHER', carId };
+        return { body, col, offsetY };
+      } catch {
+        return null;
+      }
+    },
+    removePeerCollider(peerPhys) {
+      if (!peerPhys || !peerPhys.body) return;
+      try { world.removeRigidBody(peerPhys.body); } catch {}
+    },
     free() {
       try { world.free(); } catch {}
     }

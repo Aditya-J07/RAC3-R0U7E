@@ -435,6 +435,7 @@ export function mountCarRacing(container, hudEl, ctx) {
     }
     botCar = null; aiBot = null; botSpawnPose = null;
     if (rapierVeh) { rapierVeh.destroy(); rapierVeh = null; }
+    peers.forEach((e) => { e.phys = null; });
     if (physicsWorldObj) { physicsWorldObj.free(); physicsWorldObj = null; }
     physicsAccumulator = 0;
   }
@@ -914,16 +915,12 @@ export function mountCarRacing(container, hudEl, ctx) {
   function resetToRoad() {
     if (!myCar || !rapierVeh || !glbWorld) return;
     resetRewindBuffer();
-    const sp = glbWorld.spawn;
-    const gridYaw = sp.yaw || 0;
-    const gridSide = isMulti ? (mySlot % 2 === 0 ? -2.6 : 2.6) : 0;
-    const rx = Math.cos(gridYaw) * gridSide, rz = -Math.sin(gridYaw) * gridSide;
-    const sx = sp.x + rx, sz = sp.z + rz;
-    const surfY = probeSpawnSurfaceY(physicsWorldObj, sx, sp.y, sz);
-    rapierVeh.teleportPose(sx, surfY, sz, gridYaw, { gear: transmissionMode === 'manual' ? 0 : 1 });
+    const pose = getGridPoseForSlot(mySlot);
+    const surfY = probeSpawnSurfaceY(physicsWorldObj, pose.x, pose.y, pose.z);
+    rapierVeh.teleportPose(pose.x, surfY, pose.z, pose.yaw, { gear: transmissionMode === 'manual' ? 0 : 1 });
     prevLinVel.set(0, 0, 0);
     syncVisualToPhysics(1);
-    camYaw = gridYaw;
+    camYaw = pose.yaw;
     camY = myCar.position.y + 3.5;
     camLookY = myCar.position.y + 1.05;
     mvSfx.pop();
@@ -1372,6 +1369,11 @@ export function mountCarRacing(container, hudEl, ctx) {
           <button type="button" class="rac3-icon-close" id="crSetCloseBtn" aria-label="Close">X</button>
         </div>
         <div class="rac3-set-group">
+          <h3>DRIVER PROFILE</h3>
+          <div class="r3-seg-row">
+            <span>Player Name</span>
+            <input id="crPlayerName" type="text" maxlength="20" placeholder="Racer" class="rac3-select" style="width:100%;">
+          </div>
           <h3>DRIVING &amp; GRAPHICS</h3>
           <div class="r3-seg-row">
             <span>Transmission</span>
@@ -1802,6 +1804,12 @@ export function mountCarRacing(container, hudEl, ctx) {
   }
 
   function syncInRaceSettings() {
+    const pnIn = hudEl.querySelector('#crPlayerName');
+    if (pnIn) {
+      let curName = ctx.profile?.name || 'Racer';
+      try { curName = localStorage.getItem('oc.name') || curName; } catch {}
+      pnIn.value = curName;
+    }
     const v = getAudioVolumes();
     const mIn = hudEl.querySelector('#crVolMaster');
     const sIn = hudEl.querySelector('#crVolSfx');
@@ -1908,6 +1916,15 @@ export function mountCarRacing(container, hudEl, ctx) {
   hudEl.querySelector('#crSetDoneBtn')?.addEventListener('click', closeInRaceSettings);
   if (setModalEl) setModalEl.onclick = (e) => { if (e.target === setModalEl) closeInRaceSettings(); };
 
+  hudEl.querySelector('#crPlayerName')?.addEventListener('input', (e) => {
+    const clean = String(e.target.value || '').replace(/[\u0000-\u001f\u007f<>]/g, '').slice(0, 20);
+    const finalName = clean.trim() || 'Racer';
+    try { localStorage.setItem('oc.name', finalName); } catch {}
+    if (ctx.profile) ctx.profile.name = finalName;
+    if (isServerRoom && ctx.socket && ctx.socket.connected) {
+      ctx.socket.emit('mv:zone-config', { name: finalName });
+    }
+  });
   hudEl.querySelector('#crVolMaster')?.addEventListener('input', (e) => {
     const val = Number(e.target.value) / 100;
     hudEl.querySelector('#crVolMasterVal').textContent = `${e.target.value}%`;
@@ -2186,15 +2203,19 @@ export function mountCarRacing(container, hudEl, ctx) {
     if (typeof RTCPeerConnection !== 'function') return null;
 
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.cloudflare.com:3478' }
+      ]
     });
     const audio = document.createElement('audio');
     audio.autoplay = true;
     audio.playsInline = true;
-    audio.style.display = 'none';
-    hudEl.appendChild(audio);
+    audio.style.cssText = 'position:fixed;width:0;height:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(audio);
 
-    const vp = { pc, audio, sender: null, makingOffer: false };
+    const vp = { pc, audio, sender: null, makingOffer: false, iceQueue: [] };
     voicePeers.set(sid, vp);
     applyVoiceVolumeAll();
 
@@ -2202,8 +2223,25 @@ export function mountCarRacing(container, hudEl, ctx) {
       const track = micStream.getAudioTracks()[0];
       if (track) vp.sender = pc.addTrack(track, micStream);
     } else if (typeof pc.addTransceiver === 'function') {
-      try { pc.addTransceiver('audio', { direction: 'recvonly' }); } catch {}
+      try {
+        const trans = pc.addTransceiver('audio', { direction: 'sendrecv' });
+        vp.sender = trans ? trans.sender : null;
+      } catch {}
     }
+
+    async function sendOfferToPeer() {
+      if (vp.makingOffer) return;
+      try {
+        vp.makingOffer = true;
+        const offer = await pc.createOffer();
+        if (pc.signalingState !== 'stable') return;
+        await pc.setLocalDescription(offer);
+        ctx.socket.emit('mv:rtc-offer', { to: sid, sdp: pc.localDescription });
+      } catch {} finally {
+        vp.makingOffer = false;
+      }
+    }
+    vp.sendOffer = sendOfferToPeer;
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate) {
@@ -2214,18 +2252,19 @@ export function mountCarRacing(container, hudEl, ctx) {
       const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
       audio.srcObject = stream;
       applyVoiceVolumeAll();
-      audio.play().catch(() => {});
+      audio.play().catch(() => {
+        const unlock = () => {
+          audio.play().catch(() => {});
+          window.removeEventListener('pointerdown', unlock);
+          window.removeEventListener('keydown', unlock);
+        };
+        window.addEventListener('pointerdown', unlock, { once: true });
+        window.addEventListener('keydown', unlock, { once: true });
+      });
     };
     pc.onnegotiationneeded = async () => {
       if (!ctx.socket.id || ctx.socket.id >= sid) return;
-      try {
-        vp.makingOffer = true;
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        ctx.socket.emit('mv:rtc-offer', { to: sid, sdp: pc.localDescription });
-      } catch {} finally {
-        vp.makingOffer = false;
-      }
+      await sendOfferToPeer();
     };
     pc.onconnectionstatechange = () => {
       if (pc.connectionState === 'failed') {
@@ -2269,18 +2308,11 @@ export function mountCarRacing(container, hudEl, ctx) {
             if (vp.sender && typeof vp.sender.replaceTrack === 'function') {
               await vp.sender.replaceTrack(track);
             } else {
-              const trans = vp.pc.getTransceivers ? vp.pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'audio' || t.sender?.track?.kind === 'audio') : null;
-              if (trans && trans.sender) {
-                trans.direction = 'sendrecv';
-                await trans.sender.replaceTrack(track);
-                vp.sender = trans.sender;
-              } else {
-                vp.sender = vp.pc.addTrack(track, micStream);
-              }
+              vp.sender = vp.pc.addTrack(track, micStream);
             }
-            const offer = await vp.pc.createOffer();
-            await vp.pc.setLocalDescription(offer);
-            ctx.socket.emit('mv:rtc-offer', { to: sid, sdp: vp.pc.localDescription });
+            if (typeof vp.sendOffer === 'function') {
+              await vp.sendOffer();
+            }
           } catch {}
         }
         ctx.socket.emit('mv:rtc-mic', { muted: false });
@@ -2304,6 +2336,14 @@ export function mountCarRacing(container, hudEl, ctx) {
     showRaceToast(micMuted ? 'Microphone MUTED' : 'Microphone ON');
   }
 
+  async function flushIceQueue(vp) {
+    if (!vp || !vp.iceQueue || !vp.iceQueue.length) return;
+    const items = vp.iceQueue.splice(0, vp.iceQueue.length);
+    for (const c of items) {
+      try { await vp.pc.addIceCandidate(new RTCIceCandidate(c)); } catch {}
+    }
+  }
+
   const onRtcOffer = async (msg) => {
     if (!isServerRoom || !msg || !msg.from || !msg.sdp) return;
     const vp = createVoicePeer(msg.from);
@@ -2315,14 +2355,12 @@ export function mountCarRacing(container, hudEl, ctx) {
         await vp.pc.setLocalDescription({ type: 'rollback' });
       }
       await vp.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+      await flushIceQueue(vp);
       if (micStream) {
         const track = micStream.getAudioTracks()[0];
-        if (track && !vp.sender) {
-          const trans = vp.pc.getTransceivers ? vp.pc.getTransceivers().find((t) => t.receiver?.track?.kind === 'audio') : null;
-          if (trans && trans.sender) {
-            trans.direction = 'sendrecv';
-            await trans.sender.replaceTrack(track);
-            vp.sender = trans.sender;
+        if (track) {
+          if (vp.sender && typeof vp.sender.replaceTrack === 'function') {
+            await vp.sender.replaceTrack(track);
           } else {
             vp.sender = vp.pc.addTrack(track, micStream);
           }
@@ -2341,6 +2379,7 @@ export function mountCarRacing(container, hudEl, ctx) {
     try {
       if (vp.pc.signalingState === 'have-local-offer') {
         await vp.pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+        await flushIceQueue(vp);
       }
     } catch {}
   };
@@ -2350,11 +2389,19 @@ export function mountCarRacing(container, hudEl, ctx) {
     const vp = voicePeers.get(msg.from);
     if (!vp) return;
     try {
-      await vp.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      if (vp.pc.remoteDescription && vp.pc.remoteDescription.type) {
+        await vp.pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+      } else {
+        vp.iceQueue.push(msg.candidate);
+      }
     } catch {}
   };
 
-  const onRtcMic = () => {};
+  const onRtcMic = (msg) => {
+    if (!msg || !msg.sid) return;
+    const e = peers.get(msg.sid);
+    if (e) e.micOn = !msg.muted;
+  };
   ctx.socket.on('mv:rtc-offer', onRtcOffer);
   ctx.socket.on('mv:rtc-answer', onRtcAnswer);
   ctx.socket.on('mv:rtc-ice', onRtcIce);
@@ -2390,10 +2437,14 @@ export function mountCarRacing(container, hudEl, ctx) {
     updateLobbyHud(z);
     syncVoicePeers(pls);
 
+    const myMe = pls.find((x) => x.sid === ctx.socket.id);
+    if (myMe && myMe.name && ctx.profile) ctx.profile.name = myMe.name;
+
     if (!scene) return;
     const activeSids = new Set(pls.map((x) => x.sid));
     for (const [sid, e] of peers.entries()) {
       if (!activeSids.has(sid)) {
+        if (e.phys && physicsWorldObj) physicsWorldObj.removePeerCollider(e.phys);
         scene.remove(e.mesh);
         peers.delete(sid);
         if (spectating && spectateSid === sid) {
@@ -2416,10 +2467,12 @@ export function mountCarRacing(container, hudEl, ctx) {
         mesh.position.set(pose.x, spawnY, pose.z);
         mesh.rotation.y = pose.yaw;
         scene.add(mesh);
+        const phys = physicsWorldObj ? physicsWorldObj.createPeerCollider(carId, pose.x, spawnY, pose.z, mesh.quaternion) : null;
         entry = {
           carId,
           name: zp.name || 'Partner',
           mesh,
+          phys,
           tx: pose.x,
           ty: spawnY,
           tz: pose.z,
@@ -2435,13 +2488,18 @@ export function mountCarRacing(container, hudEl, ctx) {
         entry.name = zp.name || entry.name;
         entry.finished = Boolean(zp.finished);
         entry.lap = zp.lap || entry.lap;
+        if (!entry.phys && physicsWorldObj) {
+          entry.phys = physicsWorldObj.createPeerCollider(entry.carId, entry.mesh.position.x, entry.mesh.position.y, entry.mesh.position.z, entry.mesh.quaternion);
+        }
         if (zp.car && CAR_SPECS[zp.car] && zp.car !== entry.carId) {
+          if (entry.phys && physicsWorldObj) physicsWorldObj.removePeerCollider(entry.phys);
           const oldPos = entry.mesh.position.clone(), oldQuat = entry.mesh.quaternion.clone();
           scene.remove(entry.mesh);
           entry.mesh = buildVehicleMesh(zp.car, null, zp.name || 'Partner');
           entry.mesh.position.copy(oldPos);
           entry.mesh.quaternion.copy(oldQuat);
           entry.carId = zp.car;
+          entry.phys = physicsWorldObj ? physicsWorldObj.createPeerCollider(zp.car, oldPos.x, oldPos.y, oldPos.z, oldQuat) : null;
           scene.add(entry.mesh);
         }
       }
@@ -2474,14 +2532,18 @@ export function mountCarRacing(container, hudEl, ctx) {
       const mesh = buildVehicleMesh(carId, null, (zp && zp.name) || 'Partner');
       mesh.position.set(p.x || 0, p.y || 0.1, p.z || 0);
       scene.add(mesh);
+      const tq = new THREE.Quaternion(p.qx || 0, p.qy || 0, p.qz || 0, Number.isFinite(p.qw) ? p.qw : 1);
+      mesh.quaternion.copy(tq);
+      const phys = physicsWorldObj ? physicsWorldObj.createPeerCollider(carId, p.x || 0, p.y || 0.1, p.z || 0, tq) : null;
       entry = {
         carId,
         name: (zp && zp.name) || 'Partner',
         mesh,
+        phys,
         tx: p.x || 0,
         ty: p.y || 0.1,
         tz: p.z || 0,
-        tq: new THREE.Quaternion(p.qx || 0, p.qy || 0, p.qz || 0, Number.isFinite(p.qw) ? p.qw : 1),
+        tq,
         yaw: p.yaw || 0,
         steer: p.steer || 0,
         speed: p.speed || 0,
@@ -2527,13 +2589,17 @@ export function mountCarRacing(container, hudEl, ctx) {
     mpCountdownTimers.push(setTimeout(() => { if (cdEl) { cdEl.textContent = '1'; carAudio.playCountdown(false); } }, Math.max(600, totalMs - 900)));
     mpCountdownTimers.push(setTimeout(() => { if (fadeEl) fadeEl.style.opacity = '1'; }, Math.max(700, totalMs - 550)));
     mpCountdownTimers.push(setTimeout(() => {
+      const pose = getGridPoseForSlot(mySlot);
       if (glbWorld && rapierVeh) {
-        const pose = getGridPoseForSlot(mySlot);
         const surfY = probeSpawnSurfaceY(physicsWorldObj, pose.x, pose.y, pose.z);
-        rapierVeh.resetPose({ x: pose.x, y: Number.isFinite(surfY) ? surfY : pose.y, z: pose.z, yaw: pose.yaw });
+        const targetY = Number.isFinite(surfY) ? surfY : pose.y;
+        rapierVeh.teleportPose(pose.x, targetY, pose.z, pose.yaw, { gear: transmissionMode === 'manual' ? 0 : 1 });
+        prevLinVel.set(0, 0, 0);
+        syncVisualToPhysics(1);
         yaw = pose.yaw;
         camYaw = pose.yaw;
-        syncVisualToPhysics(1);
+        camY = myCar ? myCar.position.y + 3.5 : targetY + 3.5;
+        camLookY = myCar ? myCar.position.y + 1.05 : targetY + 1.05;
         lap = 1; cpIndex = 0; driftScore = 0; driftCombo = 1; raceTime = 0; finished = false;
         nitro = 100; boostCd = 0; loopVisited = new Set([0]);
         resetRewindBuffer();
@@ -2541,11 +2607,27 @@ export function mountCarRacing(container, hudEl, ctx) {
         updateGlbCheckpointVisuals();
         if (myCar) {
           ctx.socket.emit('mv:state', {
-            x: myCar.position.x, y: myCar.position.y, z: myCar.position.z,
+            x: myCar.position.x,
+            y: myCar.position.y - rapierVeh.state.restRideHeight,
+            z: myCar.position.z,
             qx: myCar.quaternion.x, qy: myCar.quaternion.y, qz: myCar.quaternion.z, qw: myCar.quaternion.w,
             yaw, steer: 0, speed: 0, lap: 1, driftScore: 0, finished: false
           });
         }
+      }
+      // Also align all peer cars cleanly to their assigned grid slots at start
+      if (z.players && glbWorld) {
+        z.players.forEach((zp, idx) => {
+          const e = peers.get(zp.sid);
+          if (!e) return;
+          const pPose = getGridPoseForSlot(idx);
+          const pSurf = physicsWorldObj ? probeSpawnSurfaceY(physicsWorldObj, pPose.x, pPose.y, pPose.z) : pPose.y;
+          const py = Number.isFinite(pSurf) ? pSurf : pPose.y;
+          e.tx = pPose.x; e.ty = py; e.tz = pPose.z; e.yaw = pPose.yaw; e.speed = 0; e.steer = 0;
+          e.tq = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), pPose.yaw);
+          e.mesh.position.set(pPose.x, py, pPose.z);
+          e.mesh.quaternion.copy(e.tq);
+        });
       }
     }, Math.max(800, totalMs - 120)));
     mpCountdownTimers.push(setTimeout(() => {
@@ -3295,7 +3377,7 @@ export function mountCarRacing(container, hudEl, ctx) {
         netTimer = 0;
         ctx.socket.emit('mv:state', {
           x: myCar.position.x,
-          y: myCar.position.y,
+          y: myCar.position.y - st.restRideHeight,
           z: myCar.position.z,
           qx: myCar.quaternion.x,
           qy: myCar.quaternion.y,
@@ -3358,6 +3440,12 @@ export function mountCarRacing(container, hudEl, ctx) {
       if (e.tq) e.mesh.quaternion.slerp(e.tq, peerLerp);
       else e.mesh.rotation.y = e.yaw;
       updateVehicleWheels(e.mesh.userData, ((e.speed || 0) / 0.35) * frameTime, e.steer || 0);
+      if (e.phys && e.phys.body) {
+        try {
+          e.phys.body.setNextKinematicTranslation({ x: e.mesh.position.x, y: e.mesh.position.y + e.phys.offsetY, z: e.mesh.position.z });
+          e.phys.body.setNextKinematicRotation({ x: e.mesh.quaternion.x, y: e.mesh.quaternion.y, z: e.mesh.quaternion.z, w: e.mesh.quaternion.w });
+        } catch {}
+      }
     });
     radarTimer += frameTime; if (radarTimer > 0.07) { radarTimer = 0; drawRadar(); }
 

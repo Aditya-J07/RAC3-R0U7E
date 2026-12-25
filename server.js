@@ -106,6 +106,16 @@ const VALID_CARS = new Set([
 const VALID_TRACKS = new Set(['paris', 'barcelona', 'tokyo', 'la', 'tahiti', 'alps']);
 function cleanCode(v) { return String(v || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 32); }
 function cleanName(v) { return String(v || '').replace(/[\u0000-\u001f\u007f<>]/g, '').trim().slice(0, 20) || 'Racer'; }
+function uniquePlayerName(z, desired, excludeSid = null) {
+  const base = cleanName(desired);
+  const used = new Set((z && z.players ? z.players : []).filter((p) => p.sid !== excludeSid).map((p) => String(p.name || '').toLowerCase()));
+  if (!used.has(base.toLowerCase())) return base;
+  for (let n = 2; n <= 99; n++) {
+    const cand = `${base.slice(0, 16)} #${n}`;
+    if (!used.has(cand.toLowerCase())) return cand;
+  }
+  return `${base.slice(0, 15)} #${Math.floor(100 + Math.random() * 900)}`;
+}
 function cleanCar(v, fallback = 'ferrari') { const s = String(v || '').trim(); return VALID_CARS.has(s) ? s : fallback; }
 function cleanTrack(v, fallback = 'paris') { const s = String(v || '').trim(); return VALID_TRACKS.has(s) ? s : fallback; }
 
@@ -252,7 +262,7 @@ io.on('connection', (socket) => {
     leaveZone(socket);
     z.players.push({
       sid: socket.id,
-      name: cleanName(p.name),
+      name: uniquePlayerName(z, p.name, socket.id),
       avatar: '◈',
       skinColor: '#38bdf8',
       ready: false,
@@ -276,6 +286,7 @@ io.on('connection', (socket) => {
     if (!z || (z.phase !== 'lobby' && z.phase !== 'lobby_ready')) return;
     const pl = z.players.find((x) => x.sid === socket.id);
     if (!pl) return;
+    if (p.name) pl.name = uniquePlayerName(z, p.name, socket.id);
     if (p.car) pl.car = cleanCar(p.car, pl.car);
     if (p.track) {
       const tr = cleanTrack(p.track, pl.trackVote);

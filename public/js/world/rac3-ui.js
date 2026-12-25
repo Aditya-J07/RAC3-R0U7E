@@ -231,6 +231,13 @@ export function createRac3Shell({
         </div>
         <div class="rac3-settings-body">
           <div class="rac3-set-group">
+            <h3>DRIVER PROFILE</h3>
+            <label class="rac3-select-row">
+              <span>Player Name</span>
+              <input id="rac3PlayerName" type="text" maxlength="20" placeholder="Racer" class="rac3-select" style="max-width:220px;">
+            </label>
+          </div>
+          <div class="rac3-set-group">
             <h3>AUDIO MIXER</h3>
             <label class="rac3-slider-row">
               <span>Master Volume</span>
@@ -512,6 +519,8 @@ export function createRac3Shell({
 
   /* ---------- Settings Modal Logic ---------- */
   function syncSettingsInputs() {
+    const pnIn = root.querySelector('#rac3PlayerName');
+    if (pnIn) pnIn.value = storeGet('oc.name', 'Racer') || 'Racer';
     const v = getAudioVolumes();
     const mIn = root.querySelector('#rac3VolMaster');
     const sIn = root.querySelector('#rac3VolSfx');
@@ -543,6 +552,13 @@ export function createRac3Shell({
     setModal.classList.remove('hidden');
   }
 
+  root.querySelector('#rac3PlayerName')?.addEventListener('input', (e) => {
+    const clean = String(e.target.value || '').replace(/[\u0000-\u001f\u007f<>]/g, '').slice(0, 20);
+    storeSet('oc.name', clean.trim() || 'Racer');
+    if (activeServer && socket.connected) {
+      socket.emit('mv:zone-config', { name: clean.trim() || 'Racer' });
+    }
+  });
   root.querySelector('#rac3VolMaster').oninput = (e) => {
     const val = Number(e.target.value) / 100;
     root.querySelector('#rac3VolMasterVal').textContent = `${e.target.value}%`;
