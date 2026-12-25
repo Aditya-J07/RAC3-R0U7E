@@ -1,6 +1,6 @@
 services:
   - type: web
-    name: race-route
+    name: rac3-r0u7e
     runtime: node
     plan: free
     buildCommand: npm install
