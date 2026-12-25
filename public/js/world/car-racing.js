@@ -1598,9 +1598,13 @@ export function mountCarRacing(container, hudEl, ctx) {
     }
   }
 
-  const blurHudFocus = () => {
-    if (document.activeElement && hudEl.contains(document.activeElement)) {
-      document.activeElement.blur();
+  const blurHudFocus = (e) => {
+    const tgt = e && e.target;
+    if (tgt && (tgt.tagName === 'INPUT' || tgt.tagName === 'TEXTAREA' || tgt.tagName === 'SELECT')) return;
+    const ae = document.activeElement;
+    if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT') && setModalEl && !setModalEl.classList.contains('hidden')) return;
+    if (ae && hudEl.contains(ae)) {
+      ae.blur();
     }
   };
   hudEl.addEventListener('click', blurHudFocus);
