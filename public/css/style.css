@@ -949,6 +949,13 @@ html.rac3-booting #home{visibility:hidden}
   .rac3-menu-btn{padding:9px 12px;font-size:.86rem}
   #rac3BtnPlaySolo{grid-column:1 / -1}
 }
+.rac3-garage-mobile{display:flex;flex-direction:column;justify-content:space-between;gap:10px;padding:14px;padding-top:max(14px,env(safe-area-inset-top));padding-bottom:max(14px,env(safe-area-inset-bottom));background:var(--rac3-black) url('/assets/textures/carbon/carbon-tile.jpg');background-size:240px;background-blend-mode:multiply;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.rac3-garage-mobile .rac3-garage-canvas{display:none!important}
+.rac3-garage-mobile .rac3-garage-top{position:static;flex:none;margin:0}
+.rac3-garage-mobile .rac3-garage-specs{position:static;width:100%;max-height:none;flex:1 1 auto;overflow-y:auto;margin:0}
+.rac3-garage-mobile .rac3-garage-nav{position:static;left:auto;bottom:auto;transform:none;flex:none;justify-content:space-between;width:100%;margin:0}
+.rac3-garage-mobile .rac3-garage-actions{position:static;left:auto;bottom:auto;transform:none;flex:none;display:flex;gap:8px;flex-wrap:wrap;justify-content:center;width:100%}
+.rac3-garage-mobile .rac3-garage-actions .rac3-btn{flex:1 1 110px}
 @media (max-width:760px){
   .rac3-home{padding:16px}
   .rac3-home-center{max-width:100%}

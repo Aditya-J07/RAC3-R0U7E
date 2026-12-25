@@ -28,7 +28,11 @@ export const GARAGE_CAR_ORDER = [
   'cybertruck'
 ];
 
-// Preload low-poly garage GLB immediately so opening the Garage feels instant
+function isMobileGarage() {
+  return typeof window !== 'undefined' && ((window.matchMedia && window.matchMedia('(pointer: coarse) and (hover: none)').matches) || window.innerWidth <= 900);
+}
+
+// Preload low-poly garage GLB immediately on desktop so opening the Garage feels instant
 let _garagePreloadProm = null;
 function getGarageModelPromise() {
   if (!_garagePreloadProm) {
@@ -37,7 +41,7 @@ function getGarageModelPromise() {
   }
   return _garagePreloadProm;
 }
-if (typeof window !== 'undefined') {
+if (typeof window !== 'undefined' && !isMobileGarage()) {
   setTimeout(() => { getGarageModelPromise().catch(() => {}); }, 250);
 }
 
@@ -50,12 +54,13 @@ export function mountGarageShowroom(container, {
   onPlaySolo = () => {},
   onBack = () => {}
 } = {}) {
+  const mobileStatsOnly = isMobileGarage();
   const validCars = GARAGE_CAR_ORDER.filter((id) => Boolean(VEHICLE_CONFIGS[id]));
   let currentIdx = Math.max(0, validCars.indexOf(initialCar));
   let rememberedCar = VEHICLE_CONFIGS[savedCar] ? savedCar : validCars[0];
 
   container.innerHTML = `
-    <div class="rac3-garage">
+    <div class="rac3-garage ${mobileStatsOnly ? 'rac3-garage-mobile' : ''}">
       <div id="rac3GarageCanvas" class="rac3-garage-canvas"></div>
       <div class="rac3-garage-top">
         <button type="button" class="rac3-btn" id="rac3GarBackTop">← BACK</button>
@@ -93,111 +98,108 @@ export function mountGarageShowroom(container, {
   const selectBtn = container.querySelector('#rac3GarSelect');
   const playBtn = container.querySelector('#rac3GarPlay');
 
-  const rendererObj = createRenderer(canvasWrap, quality);
-  const { renderer } = rendererObj;
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-  renderer.shadowMap.autoUpdate = false;
-  renderer.shadowMap.needsUpdate = true;
-  const scene = new THREE.Scene();
-  scene.background = new THREE.Color(0x0b0c10);
-  scene.fog = new THREE.FogExp2(0x0b0c10, 0.036);
-
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-  scene.environment = envTex;
-
-  const w = canvasWrap.clientWidth || window.innerWidth || 1280;
-  const h = canvasWrap.clientHeight || window.innerHeight || 720;
-  const camera = new THREE.PerspectiveCamera(40, w / h, 0.2, 80);
-  camera.position.set(4.2, 1.55, 5.2);
-
-  const controls = new OrbitControls(camera, renderer.domElement);
-  controls.enableDamping = true;
-  controls.dampingFactor = 0.06;
-  controls.enablePan = false;
-  controls.minDistance = 3.2;
-  controls.maxDistance = 6.2;
-  controls.minPolarAngle = 0.30;
-  controls.maxPolarAngle = Math.PI * 0.465;
-  controls.target.set(0, 0.58, 0);
-  controls.autoRotate = true;
-  controls.autoRotateSpeed = 0.72;
-
-  // Interior bounds for camera clamping so players cannot view outside the garage
-  const camBounds = {
-    minX: -6.5, maxX: 6.5,
-    minY: 0.45, maxY: 3.6,
-    minZ: -5.5, maxZ: 6.5
-  };
-
+  const rendererObj = mobileStatsOnly ? null : createRenderer(canvasWrap, quality);
+  const renderer = rendererObj ? rendererObj.renderer : null;
+  let scene = null, pmrem = null, envTex = null, camera = null, controls = null;
+  const carStage = new THREE.Group();
+  const camBounds = { minX: -6.5, maxX: 6.5, minY: 0.45, maxY: 3.6, minZ: -5.5, maxZ: 6.5 };
   let garageModel = null;
   let disposed = false;
-  getGarageModelPromise()
-    .then((model) => {
-      if (disposed) return;
-      const gClone = model.clone(true);
-      gClone.position.set(0, 0, 0);
-      gClone.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(gClone);
-      const center = box.getCenter(new THREE.Vector3());
-      // Center X/Z, then raycast from inside the bay straight down to snap the exact garage floor surface to y = 0
-      gClone.position.x = -center.x;
-      gClone.position.z = -center.z + 2.0;
-      gClone.position.y = 0;
-      gClone.updateMatrixWorld(true);
-      const floorRc = new THREE.Raycaster(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(0, -1, 0));
-      const floorHits = floorRc.intersectObject(gClone, true);
-      if (floorHits.length > 0) {
-        gClone.position.y -= floorHits[0].point.y;
+
+  if (!mobileStatsOnly && renderer) {
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    renderer.shadowMap.autoUpdate = false;
+    renderer.shadowMap.needsUpdate = true;
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0b0c10);
+    scene.fog = new THREE.FogExp2(0x0b0c10, 0.036);
+
+    pmrem = new THREE.PMREMGenerator(renderer);
+    envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environment = envTex;
+
+    const w = canvasWrap.clientWidth || window.innerWidth || 1280;
+    const h = canvasWrap.clientHeight || window.innerHeight || 720;
+    camera = new THREE.PerspectiveCamera(40, w / h, 0.2, 80);
+    camera.position.set(4.2, 1.55, 5.2);
+
+    controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.06;
+    controls.enablePan = false;
+    controls.minDistance = 3.2;
+    controls.maxDistance = 6.2;
+    controls.minPolarAngle = 0.30;
+    controls.maxPolarAngle = Math.PI * 0.465;
+    controls.target.set(0, 0.58, 0);
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 0.72;
+
+    getGarageModelPromise()
+      .then((model) => {
+        if (disposed) return;
+        const gClone = model.clone(true);
+        gClone.position.set(0, 0, 0);
         gClone.updateMatrixWorld(true);
-      }
-      gClone.traverse((o) => {
-        if (o.isMesh) {
-          o.receiveShadow = true;
-          if (o.material) {
-            const mats = Array.isArray(o.material) ? o.material : [o.material];
-            mats.forEach((m) => { m.side = THREE.DoubleSide; });
-          }
+        const box = new THREE.Box3().setFromObject(gClone);
+        const center = box.getCenter(new THREE.Vector3());
+        gClone.position.x = -center.x;
+        gClone.position.z = -center.z + 2.0;
+        gClone.position.y = 0;
+        gClone.updateMatrixWorld(true);
+        const floorRc = new THREE.Raycaster(new THREE.Vector3(0, 1.5, 0), new THREE.Vector3(0, -1, 0));
+        const floorHits = floorRc.intersectObject(gClone, true);
+        if (floorHits.length > 0) {
+          gClone.position.y -= floorHits[0].point.y;
+          gClone.updateMatrixWorld(true);
         }
-      });
-      garageModel = gClone;
-      scene.add(gClone);
+        gClone.traverse((o) => {
+          if (o.isMesh) {
+            o.receiveShadow = true;
+            if (o.material) {
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              mats.forEach((m) => { m.side = THREE.DoubleSide; });
+            }
+          }
+        });
+        garageModel = gClone;
+        scene.add(gClone);
 
-      const finalBox = new THREE.Box3().setFromObject(gClone);
-      const wallPad = 1.6;
-      camBounds.minX = finalBox.min.x + wallPad;
-      camBounds.maxX = finalBox.max.x - wallPad;
-      camBounds.minY = 0.5;
-      camBounds.maxY = Math.min(3.8, Math.max(2.2, finalBox.max.y - 1.2));
-      camBounds.minZ = finalBox.min.z + wallPad;
-      camBounds.maxZ = finalBox.max.z - wallPad;
-      const maxR = Math.max(3.6, Math.min(6.4, (finalBox.max.x - finalBox.min.x) * 0.36, (finalBox.max.z - finalBox.min.z) * 0.32));
-      controls.maxDistance = maxR;
-      renderer.shadowMap.needsUpdate = true;
-    })
-    .catch(() => {});
+        const finalBox = new THREE.Box3().setFromObject(gClone);
+        const wallPad = 1.6;
+        camBounds.minX = finalBox.min.x + wallPad;
+        camBounds.maxX = finalBox.max.x - wallPad;
+        camBounds.minY = 0.5;
+        camBounds.maxY = Math.min(3.8, Math.max(2.2, finalBox.max.y - 1.2));
+        camBounds.minZ = finalBox.min.z + wallPad;
+        camBounds.maxZ = finalBox.max.z - wallPad;
+        const maxR = Math.max(3.6, Math.min(6.4, (finalBox.max.x - finalBox.min.x) * 0.36, (finalBox.max.z - finalBox.min.z) * 0.32));
+        controls.maxDistance = maxR;
+        renderer.shadowMap.needsUpdate = true;
+      })
+      .catch(() => {});
 
-  const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x0f172a, 0.7);
-  scene.add(hemi);
+    const hemi = new THREE.HemisphereLight(0xe2e8f0, 0x0f172a, 0.7);
+    scene.add(hemi);
 
-  const keySpot = new THREE.SpotLight(0xfffbeb, 95, 30, Math.PI * 0.28, 0.55, 1.35);
-  keySpot.position.set(4.6, 8.2, 5.2);
-  keySpot.castShadow = true;
-  keySpot.shadow.mapSize.set(1024, 1024);
-  keySpot.shadow.bias = -0.0005;
-  scene.add(keySpot);
-  scene.add(keySpot.target);
+    const keySpot = new THREE.SpotLight(0xfffbeb, 95, 30, Math.PI * 0.28, 0.55, 1.35);
+    keySpot.position.set(4.6, 8.2, 5.2);
+    keySpot.castShadow = true;
+    keySpot.shadow.mapSize.set(1024, 1024);
+    keySpot.shadow.bias = -0.0005;
+    scene.add(keySpot);
+    scene.add(keySpot.target);
 
-  const rimCyan = new THREE.DirectionalLight(0x38bdf8, 1.35);
-  rimCyan.position.set(-5.5, 3.8, -5.0);
-  scene.add(rimCyan);
+    const rimCyan = new THREE.DirectionalLight(0x38bdf8, 1.35);
+    rimCyan.position.set(-5.5, 3.8, -5.0);
+    scene.add(rimCyan);
 
-  const fillWarm = new THREE.DirectionalLight(0xfef3c7, 0.65);
-  fillWarm.position.set(5.5, 2.5, -4.5);
-  scene.add(fillWarm);
+    const fillWarm = new THREE.DirectionalLight(0xfef3c7, 0.65);
+    fillWarm.position.set(5.5, 2.5, -4.5);
+    scene.add(fillWarm);
 
-  const carStage = new THREE.Group();
-  scene.add(carStage);
+    scene.add(carStage);
+  }
 
   const previewAudio = createCarAudio(validCars[currentIdx], { startIdle: false });
 
@@ -294,6 +296,7 @@ export function mountGarageShowroom(container, {
   }
 
   function prefetchAdjacent() {
+    if (mobileStatsOnly) return;
     const n = validCars.length;
     const offsets = [1, -1, 2, -2];
     const seen = new Set([validCars[currentIdx]]);
@@ -308,6 +311,7 @@ export function mountGarageShowroom(container, {
   }
 
   function mountCarModel(carId) {
+    if (mobileStatsOnly || !renderer) return;
     if (carMesh) {
       carStage.remove(carMesh);
       disposeClonedMaterials(carMesh);
@@ -337,7 +341,8 @@ export function mountGarageShowroom(container, {
     currentIdx = (idx + validCars.length) % validCars.length;
     const carId = validCars[currentIdx];
     previewAudio.setCar(carId);
-    renderSpecs(carId, false);
+    renderSpecs(carId, mobileStatsOnly);
+    if (mobileStatsOnly) return;
     prefetchAdjacent();
     if (swapDebounce) { clearTimeout(swapDebounce); swapDebounce = null; }
     if (immediate) {
@@ -383,6 +388,7 @@ export function mountGarageShowroom(container, {
   let rafId = 0;
   let lastT = performance.now();
   const tick = (now) => {
+    if (mobileStatsOnly || !renderer) return;
     rafId = requestAnimationFrame(tick);
     const dt = Math.min(0.05, (now - lastT) / 1000);
     lastT = now;
@@ -406,20 +412,20 @@ export function mountGarageShowroom(container, {
     camera.position.z = Math.max(camBounds.minZ, Math.min(camBounds.maxZ, camera.position.z));
     renderer.render(scene, camera);
   };
-  rafId = requestAnimationFrame(tick);
+  if (!mobileStatsOnly && renderer) rafId = requestAnimationFrame(tick);
 
   return function unmountGarage() {
     disposed = true;
     if (swapDebounce) { clearTimeout(swapDebounce); swapDebounce = null; }
     if (carMesh) { disposeClonedMaterials(carMesh); carMesh = null; }
-    if (garageModel) { scene.remove(garageModel); disposeClonedMaterials(garageModel); garageModel = null; }
-    cancelAnimationFrame(rafId);
+    if (garageModel && scene) { scene.remove(garageModel); disposeClonedMaterials(garageModel); garageModel = null; }
+    if (rafId) cancelAnimationFrame(rafId);
     window.removeEventListener('keydown', onKey);
     previewAudio.dispose();
-    controls.dispose();
-    try { envTex.dispose(); } catch {}
-    try { pmrem.dispose(); } catch {}
-    rendererObj.dispose();
+    if (controls) controls.dispose();
+    try { envTex?.dispose(); } catch {}
+    try { pmrem?.dispose(); } catch {}
+    if (rendererObj) rendererObj.dispose();
     container.innerHTML = '';
   };
 }
